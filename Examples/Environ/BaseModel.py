@@ -2,7 +2,7 @@
 How to build object-oriented pyomo.environ models with PyomoTools' BaseModel.
 
 BaseModel runs, for every block, Setup -> Variables -> ChildBlocks ->
-Constraints -> Objective.  Each subclass overrides the phases it needs and
+Expressions -> Constraints -> Objective.  Each subclass overrides the phases it needs and
 calls super() first, so every variable (from any class in the hierarchy)
 exists before any constraint is written.
 
@@ -14,9 +14,7 @@ from abc import abstractmethod
 from dataclasses import dataclass
 
 import pyomo.environ as pyo
-from pyomo.core.base.block import CustomBlock, ScalarCustomBlockMixin
-
-from PyomoTools.environ import BaseModelData
+from PyomoTools.environ import BaseModel, BaseModelData
 from PyomoTools.environ.Formulations import DoubleSidedBigM
 from PyomoTools.base.Solvers import DefaultSolver
 
@@ -64,26 +62,13 @@ class SimpleTankData(TankData):
         return 2.0
 
 
-# The four component classes (explicit so Pylance can see them).
-class SimpleTank(CustomBlock):
+# The component class used in models.  BaseModel generates the indexed and
+# scalar variants; the typed __init__ is optional and only helps Pylance.
+class SimpleTank(BaseModel):
     _ComponentDataClass = SimpleTankData
-    _default_ctype = None
-    _default_rule = staticmethod(SimpleTankData._build_rule)
 
     def __init__(self, *args, params: TankParams = None, **kwargs):
         super().__init__(*args, params=params, **kwargs)
-
-
-class IndexedSimpleTank(SimpleTank):
-    pass
-
-
-class ScalarSimpleTank(ScalarCustomBlockMixin, SimpleTankData, SimpleTank):
-    pass
-
-
-SimpleTank._indexed_custom_block = IndexedSimpleTank
-SimpleTank._scalar_custom_block = ScalarSimpleTank
 
 
 # --------------------------------------------------------------------------- #
@@ -106,25 +91,11 @@ class SystemData(BaseModelData):
         )
 
 
-class System(CustomBlock):
+class System(BaseModel):
     _ComponentDataClass = SystemData
-    _default_ctype = None
-    _default_rule = staticmethod(SystemData._build_rule)
 
     def __init__(self, *args, params: dict = None, **kwargs):
         super().__init__(*args, params=params, **kwargs)
-
-
-class IndexedSystem(System):
-    pass
-
-
-class ScalarSystem(ScalarCustomBlockMixin, SystemData, System):
-    pass
-
-
-System._indexed_custom_block = IndexedSystem
-System._scalar_custom_block = ScalarSystem
 
 
 if __name__ == "__main__":

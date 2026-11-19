@@ -8,6 +8,7 @@ import pytest
 import pyomo.environ as pyo
 from pyomo.core.expr import identify_variables
 from pyomo.core.base.block import CustomBlock, ScalarCustomBlockMixin
+from pyomo.core.base.piecewise import Piecewise
 
 from PyomoTools.environ import BaseModel, BaseModelData  # public import path
 from ...base.Solvers import DefaultSolver
@@ -313,3 +314,281 @@ def test_assigning_external_scalar_component_is_refused():
     m.b = BaseModel()
     with pytest.raises(RuntimeError, match="Re-assigning the component"):
         m.b.x_ref = m.x
+
+
+# --------------------------------------------------------------------------- #
+# Subclassing BaseModel directly (generated Indexed/Scalar variants)
+# --------------------------------------------------------------------------- #
+
+
+class PumpData(BaseModelData):
+    _indexed_arguments = ("params",)
+
+    def Variables(self):
+        super().Variables()
+        self.flow = pyo.Var(bounds=(0, self.params.capacity))
+
+
+class Pump(BaseModel):
+    _ComponentDataClass = PumpData
+
+    def __init__(self, *args, params: TankParams = None, **kwargs):
+        super().__init__(*args, params=params, **kwargs)
+
+
+class ExplicitPump(BaseModel):  # BaseModel subclass with hand-written variants
+    _ComponentDataClass = PumpData
+
+
+class IndexedExplicitPump(ExplicitPump):
+    pass
+
+
+class ScalarExplicitPump(ScalarCustomBlockMixin, PumpData, ExplicitPump):
+    pass
+
+
+ExplicitPump._indexed_custom_block = IndexedExplicitPump
+ExplicitPump._scalar_custom_block = ScalarExplicitPump
+
+
+def test_subclassing_basemodel_routes_scalar_and_indexed():
+    m = pyo.ConcreteModel()
+    m.p = Pump(params=TankParams(3))
+    m.q = Pump([1, 2], params={1: TankParams(1), 2: TankParams(2)})
+    assert type(m.p).__name__ == "ScalarPump" and isinstance(m.p, PumpData)
+    assert type(m.q).__name__ == "IndexedPump"
+    assert m.p.flow.ub == 3 and m.q[2].flow.ub == 2
+    # published in this module, so pickle can find them
+    assert globals()["IndexedPump"] is Pump._indexed_custom_block
+    assert globals()["ScalarPump"] is Pump._scalar_custom_block
+
+
+def test_subclassing_basemodel_pickles_and_clones_indexed():
+    m = pyo.ConcreteModel()
+    m.q = Pump([1, 2], params={1: TankParams(1), 2: TankParams(2)})
+    for m2 in (m.clone(), pickle.loads(pickle.dumps(m))):
+        assert m2.q[2].flow.ub == 2 and m2.q[2].flow is not m.q[2].flow
+
+
+def test_hand_written_variants_on_basemodel_subclass_are_used():
+    m = pyo.ConcreteModel()
+    m.p = ExplicitPump(params=TankParams(1))
+    m.q = ExplicitPump([1], params={1: TankParams(1)})
+    assert type(m.p) is ScalarExplicitPump and type(m.q) is IndexedExplicitPump
+
+
+def test_component_class_requires_basemodeldata():
+    with pytest.raises(TypeError, match="BaseModelData subclass"):
+
+        class Bad(BaseModel):
+            _ComponentDataClass = pyo.Block
+
+
+def test_abstract_data_class_can_be_declared_but_not_built():
+    class AbstractUnit(BaseModel):
+        _ComponentDataClass = TankBaseData
+
+    m = pyo.ConcreteModel()
+    with pytest.raises(TypeError, match="outflow"):
+        m.t = AbstractUnit(params=TankParams())
+
+
+# --------------------------------------------------------------------------- #
+# Enforcement
+# --------------------------------------------------------------------------- #
+
+
+def _Build(dataBody, **kwargs):
+    """Build a one-off block whose data class has the given methods."""
+    data = type("UnitData", (BaseModelData,), dict(dataBody))
+    component = type("Unit", (BaseModel,), {"_ComponentDataClass": data})
+    m = pyo.ConcreteModel()
+    m.u = component(**kwargs)
+    return m
+
+
+@pytest.mark.parametrize(
+    "phase, make, belongs",
+    [
+        ("Constraints", lambda b: pyo.Var(), "Variables"),
+        ("Variables", lambda b: pyo.Constraint(expr=b.x >= 0), "Constraints"),
+        ("Variables", lambda b: pyo.Expression(expr=b.x), "Expressions or Constraints"),
+        ("Constraints", lambda b: pyo.Objective(expr=b.x), "Objective"),
+        ("Constraints", lambda b: pyo.Block(), "ChildBlocks"),
+        ("Variables", lambda b: BaseModel(), "ChildBlocks"),
+    ],
+)
+def test_component_in_wrong_phase_is_rejected(phase, make, belongs):
+    def add(b):
+        b.bad = make(b)
+
+    def Variables(self):
+        BaseModelData.Variables(self)
+        self.x = pyo.Var(bounds=(0, 2))
+        if phase == "Variables":
+            add(self)
+
+    def Constraints(self):
+        BaseModelData.Constraints(self)
+        add(self)
+
+    body = {"Variables": Variables}
+    if phase == "Constraints":
+        body["Constraints"] = Constraints
+    with pytest.raises(RuntimeError, match=f"'bad'.*declared in {phase}.*belongs in {belongs}"):
+        _Build(body)
+
+
+def test_allowed_components_outside_their_main_phase():
+    def Variables(self):
+        BaseModelData.Variables(self)
+        self.x = pyo.Var(bounds=(0, 2))
+        self.y = pyo.Var()
+        self.pts = pyo.RangeSet(0, 2)
+
+    def Constraints(self):
+        BaseModelData.Constraints(self)
+        self.e = pyo.Expression(expr=2 * self.x)
+        self.ref = pyo.Reference(self.x)  # a Var-typed alias, not a new Var
+        self.dual = pyo.Suffix(direction=pyo.Suffix.IMPORT)
+        self.segs = pyo.RangeSet(1, 2)  # sets and params are unrestricted
+        self.k = pyo.Param(initialize=1)
+        self.pw = Piecewise(self.y, self.x, pw_pts=[0, 1, 2], f_rule=[0, 1, 4], pw_constr_type="EQ")
+
+    def Objective(self):
+        BaseModelData.Objective(self)
+        self.cost = pyo.Expression(expr=self.y)
+        self.obj = pyo.Objective(expr=self.cost)
+
+    m = _Build({"Variables": Variables, "Constraints": Constraints, "Objective": Objective})
+    assert isinstance(m.u.pw, Piecewise) and m.u.ref.is_reference()
+
+
+def test_missing_super_call_is_reported():
+    class NoSuperData(BaseModelData):
+        def Variables(self):
+            self.x = pyo.Var()
+
+    class NoSuperChildData(NoSuperData):
+        def Variables(self):
+            super().Variables()
+
+    class NoSuperChild(BaseModel):
+        _ComponentDataClass = NoSuperChildData
+
+    m = pyo.ConcreteModel()
+    with pytest.raises(TypeError, match=r"super\(\)\.Variables\(\).*NoSuperChildData, NoSuperData"):
+        m.u = NoSuperChild()
+
+
+def test_phase_method_cannot_be_called_after_build():
+    m = pyo.ConcreteModel()
+    m.t = DrainTank(params=TankParams())
+    with pytest.raises(RuntimeError, match=r"Constraints\(\) was called outside the build"):
+        m.t.Constraints()
+    with pytest.raises(RuntimeError, match="outside the build"):
+        m.t.Setup(params=None)  # base phase, not overridden by DrainTankData
+
+
+def test_data_class_with_init_is_rejected():
+    with pytest.raises(TypeError, match="defines __init__"):
+
+        class InitData(BaseModelData):
+            def __init__(self, component):
+                super().__init__(component)
+
+
+def test_components_may_be_added_after_build(caplog):
+    m = pyo.ConcreteModel()
+    m.t = DrainTank(params=TankParams())
+    with caplog.at_level("DEBUG", logger="PyomoTools.environ.BaseModel"):
+        m.t.extra = pyo.Var()
+        m.t.extra_limit = pyo.Constraint(expr=m.t.extra <= m.t.level)
+    assert "after it was built" in caplog.text
+    pyo.TransformationFactory("core.relax_integer_vars").apply_to(m)
+
+
+def test_guard_is_cleared_when_build_fails():
+    def Variables(self):
+        BaseModelData.Variables(self)
+        raise ValueError("boom")
+
+    with pytest.raises(ValueError, match="boom"):
+        _Build({"Variables": Variables})
+
+
+# --------------------------------------------------------------------------- #
+# Expressions phase
+# --------------------------------------------------------------------------- #
+
+
+class LoadBaseData(BaseModelData):
+    """Parent constraint uses an Expression only the subclass declares."""
+
+    def Variables(self):
+        super().Variables()
+        self.cap = pyo.Var(bounds=(0, 10))
+
+    def Constraints(self):
+        super().Constraints()
+        self.limit = pyo.Constraint(expr=self.load <= self.cap)
+
+
+class TwoPartLoadData(LoadBaseData):
+    def Variables(self):
+        super().Variables()
+        self.a = pyo.Var(bounds=(0, 4))
+        self.b = pyo.Var(bounds=(0, 4))
+
+    def Expressions(self):
+        super().Expressions()
+        self.load = pyo.Expression(expr=self.a + self.b)
+
+
+class TwoPartLoad(BaseModel):
+    _ComponentDataClass = TwoPartLoadData
+
+
+def test_expressions_phase_runs_between_child_blocks_and_constraints():
+    order = []
+
+    def make(name):
+        def method(self):
+            getattr(BaseModelData, name)(self)
+            order.append(name)
+
+        return method
+
+    names = ["Variables", "ChildBlocks", "Expressions", "Constraints", "Objective"]
+    _Build({n: make(n) for n in names})
+    assert order == names
+
+
+def test_parent_constraint_uses_child_expression():
+    m = pyo.ConcreteModel()
+    m.u = TwoPartLoad()
+    body_vars = list(identify_variables(m.u.limit.body))
+    assert any(v is m.u.a for v in body_vars) and any(v is m.u.b for v in body_vars)
+
+
+@pytest.mark.parametrize(
+    "make, belongs",
+    [
+        (lambda b: pyo.Var(), "Variables"),
+        (lambda b: pyo.Constraint(expr=b.x >= 0), "Constraints"),
+        (lambda b: pyo.Block(), "ChildBlocks"),
+    ],
+)
+def test_only_expressions_in_expressions_phase(make, belongs):
+    def Variables(self):
+        BaseModelData.Variables(self)
+        self.x = pyo.Var()
+
+    def Expressions(self):
+        BaseModelData.Expressions(self)
+        self.ok = pyo.Expression(expr=2 * self.x)
+        self.bad = make(self)
+
+    with pytest.raises(RuntimeError, match=f"'bad'.*declared in Expressions.*belongs in {belongs}"):
+        _Build({"Variables": Variables, "Expressions": Expressions})
