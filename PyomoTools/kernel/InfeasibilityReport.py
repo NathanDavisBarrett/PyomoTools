@@ -177,8 +177,9 @@ class InfeasibilityReport:
         if not self.onlyInfeasibilities:
             return False
 
-        lower = constr.lower
-        upper = constr.upper
+        # Bounds may contain parameters, so evaluate them to numbers.
+        lower = None if constr.lower is None else pmo.value(constr.lower)
+        upper = None if constr.upper is None else pmo.value(constr.upper)
         body = constr.body
         if body is None:
             return True

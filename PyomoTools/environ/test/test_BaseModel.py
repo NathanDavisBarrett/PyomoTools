@@ -550,7 +550,7 @@ class TwoPartLoad(BaseModel):
     _ComponentDataClass = TwoPartLoadData
 
 
-def test_expressions_phase_runs_between_child_blocks_and_constraints():
+def test_phases_run_in_order():
     order = []
 
     def make(name):
@@ -560,7 +560,7 @@ def test_expressions_phase_runs_between_child_blocks_and_constraints():
 
         return method
 
-    names = ["Variables", "ChildBlocks", "Expressions", "Constraints", "Objective"]
+    names = ["Parameters", "Variables", "ChildBlocks", "Expressions", "Constraints", "Objective"]
     _Build({n: make(n) for n in names})
     assert order == names
 
@@ -592,3 +592,47 @@ def test_only_expressions_in_expressions_phase(make, belongs):
 
     with pytest.raises(RuntimeError, match=f"'bad'.*declared in Expressions.*belongs in {belongs}"):
         _Build({"Variables": Variables, "Expressions": Expressions})
+
+
+# --------------------------------------------------------------------------- #
+# Parameters phase
+# --------------------------------------------------------------------------- #
+
+
+class ValveData(BaseModelData):
+    def Parameters(self):
+        super().Parameters()
+        self.limit = pyo.Param(initialize=self.params.capacity, mutable=True)
+        self.steps = pyo.Set(initialize=[1, 2])
+
+    def Variables(self):
+        super().Variables()
+        self.flow = pyo.Var(self.steps, bounds=(0, self.params.capacity))
+
+    def Constraints(self):
+        super().Constraints()
+        self.cap = pyo.Constraint(self.steps, rule=self._CapRule)
+
+    def _CapRule(self, b, t):
+        return b.flow[t] <= b.limit
+
+
+class Valve(BaseModel):
+    _ComponentDataClass = ValveData
+
+
+def test_parameters_phase_declares_mutable_params():
+    m = pyo.ConcreteModel()
+    m.v = Valve(params=TankParams(4))
+    assert pyo.value(m.v.cap[1].upper) == 4
+    m.v.limit = 2  # mutable: the constraint follows without a rebuild
+    assert pyo.value(m.v.cap[1].upper) == 2
+
+
+def test_var_in_parameters_phase_is_rejected():
+    def Parameters(self):
+        BaseModelData.Parameters(self)
+        self.bad = pyo.Var()
+
+    with pytest.raises(RuntimeError, match="'bad'.*declared in Parameters.*belongs in Variables"):
+        _Build({"Parameters": Parameters})

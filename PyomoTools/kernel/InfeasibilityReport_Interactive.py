@@ -426,8 +426,9 @@ class InfeasibilityReportWidget(QMainWindow):
 
     def _test_feasibility(self, constr):
         """Test whether a constraint is feasible and return the degree of violation."""
-        lower = constr.lower
-        upper = constr.upper
+        # Bounds may contain parameters, so evaluate them to numbers.
+        lower = None if constr.lower is None else pmo.value(constr.lower)
+        upper = None if constr.upper is None else pmo.value(constr.upper)
         body = constr.body
 
         if body is None:

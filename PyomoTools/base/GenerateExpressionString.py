@@ -1,10 +1,10 @@
 import pyomo.environ as pyo
-from pyomo.core.expr import identify_variables
+from pyomo.core.expr import identify_mutable_parameters, identify_variables
 
 
 def GenerateExpressionStrings(expr):
     """
-    A function to generate a pair of string representations of a pyomo expression. The first will be the original, symbolic pyomo expression string (e.g. what you'd get from calling str(expr) but with some added spaces). The second is the same string but with each variable replaced with it's corresponding value.
+    A function to generate a pair of string representations of a pyomo expression. The first will be the original, symbolic pyomo expression string (e.g. what you'd get from calling str(expr) but with some added spaces). The second is the same string but with each variable and each mutable parameter replaced with its value. (Immutable parameters already appear as numbers.)
 
     Parameters
     ----------
@@ -23,7 +23,8 @@ def GenerateExpressionStrings(expr):
     symStr = str(expr)
     numStr = str(expr)
 
-    vrs = list(identify_variables(expr))
+    vrs = list(identify_variables(expr)) + list(identify_mutable_parameters(expr))
+    # longest names first, so "x[10]" is replaced before "x[1]"
     vrs = sorted(vrs, reverse=True, key=lambda v: len(str(v)))
 
     for v in vrs:

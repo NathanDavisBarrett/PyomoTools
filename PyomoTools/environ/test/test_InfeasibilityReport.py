@@ -1,3 +1,4 @@
+import pytest
 import pyomo.environ as pyo
 
 from ..InfeasibilityReport import InfeasibilityReport
@@ -222,3 +223,33 @@ def test_InactiveIndexedConstraint_Ignored():
     # Report should only have one infeasibility (index 1)
     report = InfeasibilityReport(model)
     assert len(report) == 1, f"Expected 1 infeasibility, but found {len(report)}"
+
+
+def _ParamModel():
+    model = pyo.ConcreteModel()
+    model.x = pyo.Var([1, 2])
+    model.cap = pyo.Param(initialize=7.5, mutable=True)
+    model.w = pyo.Param([1, 2], initialize={1: 3.25, 2: 4.0}, mutable=True)
+    model.c = pyo.Constraint(expr=model.w[1] * model.x[1] + model.x[2] <= model.cap)
+    model.x[1].value = 2.0
+    model.x[2].value = 5.0
+    return model
+
+
+def test_MutableParamsShowNameAndValue():
+    report = InfeasibilityReport(_ParamModel())
+    assert len(report) == 1
+    symbolic, numeric = str(report).split("\n")[:2]
+    assert "cap" in symbolic and "w[1]" in symbolic
+    assert "7.5" in numeric and "3.25" in numeric
+    assert "cap" not in numeric and "w[1]" not in numeric
+
+
+def test_InteractiveReportSubstitutesParams():
+    pytest.importorskip("PyQt5", reason="interactive report needs PyQt5")
+    from ..InfeasibilityReport_Interactive import InfeasibilityData
+
+    model = _ParamModel()
+    text = InfeasibilityData("c", None, model.c).get_visualization()
+    numeric = text.split("\n")[1]
+    assert "7.5" in numeric and "3.25" in numeric and "cap" not in numeric

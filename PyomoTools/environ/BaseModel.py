@@ -14,12 +14,16 @@ This is the environ counterpart of the kernel ``BaseModel`` pattern::
 A block built from :class:`BaseModelData` runs, in order:
 
 1. ``Setup(**kwargs)``  - store the keyword arguments given to the block
-2. ``Variables()``      - declare variables
-3. ``ChildBlocks()``    - declare child blocks (including formulation blocks)
-4. ``Expressions()``    - declare named expressions that constraints of this
+2. ``Parameters()``     - declare ``pyo.Param`` / ``pyo.Set`` components
+   (optional: plain Python numbers in ``params`` work too; a mutable Param
+   can be changed later without rebuilding, and shows by name and value in
+   infeasibility reports)
+3. ``Variables()``      - declare variables
+4. ``ChildBlocks()``    - declare child blocks (including formulation blocks)
+5. ``Expressions()``    - declare named expressions that constraints of this
    block, a parent class or a parent block may use
-5. ``Constraints()``    - declare constraints
-6. ``Objective()``      - declare objectives (optional; Pyomo allows an
+6. ``Constraints()``    - declare constraints
+7. ``Objective()``      - declare objectives (optional; Pyomo allows an
    Objective on any block, but the full model must end up with exactly one
    active objective when solved)
 
@@ -81,8 +85,8 @@ While a block is being built, these are checked and violations raise:
   LogicalConstraint, Disjunction, ...) and ``Reference`` components are not
   restricted: they carry no ordering hazard (e.g. an index set declared next
   to the constraints it indexes).
-* Every override of Variables / ChildBlocks / Expressions / Constraints /
-  Objective calls
+* Every override of Parameters / Variables / ChildBlocks / Expressions /
+  Constraints / Objective calls
   ``super()`` (otherwise base-class components would silently be missing).
   ``Setup`` is exempt: it receives the block's own keyword arguments, so an
   override may replace it (call ``super().Setup(...)`` to keep ``params``).
@@ -132,6 +136,7 @@ _LOGGER = logging.getLogger(__name__)
 #: The build phases, in the order they run.
 PHASES: Tuple[str, ...] = (
     "Setup",
+    "Parameters",
     "Variables",
     "ChildBlocks",
     "Expressions",
@@ -200,8 +205,8 @@ class BaseModelData(BlockData, ABC):
         if "__init__" in cls.__dict__:
             raise TypeError(
                 f"{cls.__name__} defines __init__; BaseModelData subclasses "
-                "must put their logic in Setup / Variables / ChildBlocks / "
-                "Expressions / Constraints / Objective instead."
+                "must put their logic in Setup / Parameters / Variables / "
+                "ChildBlocks / Expressions / Constraints / Objective instead."
             )
         for name in PHASES:
             func = cls.__dict__.get(name)
@@ -273,6 +278,10 @@ class BaseModelData(BlockData, ABC):
         """Store the build arguments.  Runs before every other phase."""
         self._bmPhaseReached = True
         self.params = params
+
+    def Parameters(self):
+        """Declare the Params (and Sets) of this block."""
+        self._bmPhaseReached = True
 
     def Variables(self):
         """Declare the variables of this block."""

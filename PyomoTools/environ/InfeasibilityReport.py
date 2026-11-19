@@ -92,8 +92,9 @@ class InfeasibilityReport:
         if not self.onlyInfeasibilities:
             return False
 
-        lower = constr.lower
-        upper = constr.upper
+        # Bounds may contain mutable Params, so evaluate them to numbers.
+        lower = None if constr.lower is None else pyo.value(constr.lower)
+        upper = None if constr.upper is None else pyo.value(constr.upper)
         body = pyo.value(
             constr.body, exception=self.ignoreIncompleteConstraints
         )  # pyo.value(constr,exception=not self.ignoreIncompleteConstraints)
