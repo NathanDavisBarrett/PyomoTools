@@ -22,8 +22,9 @@ model.Y = pyo.Var(domain=pyo.Reals)
 model.X = pyo.Var(domain=pyo.Reals)
 model.Z = pyo.Var(domain=pyo.Binary)
 
-DoubleSidedBigM(
-    model=model, A=model.Y, B=model.X, X=model.Z, Bmin=xBounds[0], Bmax=xBounds[1]
+# The relationship is a block: its constraints live in model.DSBM
+model.DSBM = DoubleSidedBigM(
+    A=model.Y, B=model.X, X=model.Z, Bmin=xBounds[0], Bmax=xBounds[1]
 )
 
 model.obj = pyo.Objective(expr=model.Y, sense=pyo.maximize)

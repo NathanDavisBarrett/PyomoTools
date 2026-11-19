@@ -1,205 +1,158 @@
 import pyomo.environ as pyo
-from typing import Union
+from pyomo.core.base.block import CustomBlock, ScalarCustomBlockMixin
+from typing import Union, Tuple
 
-from .MaxOperator import MaxOperator
+from .MaxOperator import MaxOperatorData
 
 
-def MinOperator(
-    model: pyo.ConcreteModel,
-    A: Union[pyo.Var, pyo.Expression],
-    B: Union[pyo.Var, pyo.Expression],
-    C: Union[pyo.Var, pyo.Expression],
-    bBounds: Union[tuple, dict] = None,
-    cBounds: Union[tuple, dict] = None,
-    Y: pyo.Var = None,
-    itrSet: pyo.Set = None,
-    allowMinimizationPotential: bool = True,
-    relationshipBaseName: str = None,
-):
+class MinOperatorData(MaxOperatorData):
     """
-    A function to model the following relationship in MILP or LP form:
+    A block to model the following relationship in MILP or LP form:
 
         A = min(B,C)
 
+    implemented as -A = max(-B,-C) (the MaxOperator constraints written on the
+    negated operands).  See :class:`MinOperator` for the parameters.
+
+    Components
+    ----------
+    A_leq_B, A_leq_C: pyo.Constraint
+        -A >= -B and -A >= -C (always).
+    Y: pyo.Var
+        Only if ``allowMinimizationPotential`` and no ``Y`` argument was given:
+        the generated binary (1 if B is the minimum, 0 if C is).
+    C_minus_B_leq_MY, B_minus_C_leq_M_minus_MY: pyo.Constraint
+        -B - (-C) <= M * Y and -C - (-B) <= M * (1 - Y)
+        (if ``allowMinimizationPotential``).
+    A_geq_B_minus_M_plus_MY, A_geq_C_minus_MY: pyo.Constraint
+        -A <= -B + M * (1 - Y) and -A <= -C + M * Y
+        (if ``allowMinimizationPotential``).
+    """
+
+    _binaryConstraints = (
+        ("_constraint_C_minus_B_leq_MY", "C_minus_B_leq_MY"),
+        ("_constraint_B_minus_C_leq_M_minus_MY", "B_minus_C_leq_M_minus_MY"),
+        ("_constraint_A_leq_B", "A_leq_B"),
+        ("_constraint_A_leq_C", "A_leq_C"),
+        ("_constraint_A_geq_B_minus_M_plus_MY", "A_geq_B_minus_M_plus_MY"),
+        ("_constraint_A_geq_C_minus_MY", "A_geq_C_minus_MY"),
+    )
+    _convexConstraints = (
+        ("_constraint_A_leq_B", "A_leq_B"),
+        ("_constraint_A_leq_C", "A_leq_C"),
+    )
+
+    def Setup(
+        self,
+        *,
+        A: Union[pyo.Var, pyo.Expression],
+        B: Union[pyo.Var, pyo.Expression],
+        C: Union[pyo.Var, pyo.Expression],
+        bBounds: Tuple[float, float] = None,
+        cBounds: Tuple[float, float] = None,
+        Y: pyo.Var = None,
+        allowMinimizationPotential: bool = True,
+    ):
+        # bigM = max(|bmax - cmin|, |cmax - bmin|) is unchanged by negating
+        # B and C (and their bounds), so it is computed on the original bounds.
+        self._RegisterOperands(A, B, C, bBounds, cBounds, Y, allowMinimizationPotential, min)
+
+    # MaxOperator constraints on (-B, -C, -A).
+    def _constraint_A_leq_B(self, B, C, A, *args):
+        return self._constraint_A_geq_B(-B, -C, -A)
+
+    def _constraint_A_leq_C(self, B, C, A, *args):
+        return self._constraint_A_geq_C(-B, -C, -A)
+
+    def _constraint_C_minus_B_leq_MY(self, B, C, A, Y):
+        return self._constraint_B_minus_C_leq_MY(-B, -C, -A, Y)
+
+    def _constraint_B_minus_C_leq_M_minus_MY(self, B, C, A, Y):
+        return self._constraint_C_minus_B_leq_M_minus_MY(-B, -C, -A, Y)
+
+    def _constraint_A_geq_B_minus_M_plus_MY(self, B, C, A, Y):
+        return self._constraint_A_leq_B_plus_M_minus_MY(-B, -C, -A, Y)
+
+    def _constraint_A_geq_C_minus_MY(self, B, C, A, Y):
+        return self._constraint_A_leq_C_plus_MY(-B, -C, -A, Y)
+
+
+class MinOperator(CustomBlock):
+    """
+    A block to model the following relationship in MILP or LP form:
+
+        A = min(B,C)
+
+    Note that this is equivalent to
+
+        -A = max(-B,-C)
+
+    which is exactly how this will be implemented in the model.
+
+    Scalar use::
+
+        m.mo = MinOperator(A=m.A, B=m.B, C=m.C, bBounds=(2, 10), cBounds=(-50, 100))
+
+    Indexed use (A, B, C, bBounds, cBounds and Y may be indexed components or
+    dicts keyed by the block index; anything else is shared by every
+    element)::
+
+        m.mo = MinOperator(m.T, A=m.A, B=m.B, C=m.C, bBounds=bb, cBounds=cb)
+
     Parameters
     ----------
-    model: pyo.ConcreteModel
-        The Pyomo model you'd like to instantiate this relationship within
     A: pyo.Var | pyo.Expression
         The Pyomo variable or expression representing "A" in this relationship
     B: pyo.Var | pyo.Expression
         The Pyomo variable or expression representing "B" in this relationship
     C: pyo.Var | pyo.Expression
-        The Pyomo variable or expression representing "B" in this relationship
+        The Pyomo variable or expression representing "C" in this relationship
     bBounds: tuple | dict (optional, Default=None)
-        If no itrSet is provided this must be the tuple containing the minimum and maximum possible values of "B". If an itrSet is provided, this must be a dict mapping elements of the itrSet to this associated bounds. Additionally, if allowMinimizationPotential is False, bBounds can be left as None.
+        The minimum and maximum possible values of "B". If allowMinimizationPotential is False, bBounds can be left as None.
     cBounds: tuple | dict (optional, Default=None)
-        If no itrSet is provided this must be the tuple containing the minimum and maximum possible values of "B". If an itrSet is provided, this must be a dict mapping elements of the itrSet to this associated bounds. Additionally, if allowMinimizationPotential is False, cBounds can be left as None.
+        The minimum and maximum possible values of "C". If allowMinimizationPotential is False, cBounds can be left as None.
     Y: pyo.Var (optional, Default=None)
-        The Pyomo binary variable potentially needed for representing in this relationship. If None is provided and one is needed, a unique Binary variable will be generated
-    itrSet: pyo.Set (optional, Default=None)
-        The set over which to instantiate this relationship. Note that, if provided, A, B, C,maxDiff and Y must all be defined over this set. If None is provided, this relationship will be instantiated only for the non-indexed instance.
+        The Pyomo binary variable potentially needed for representing in this relationship. If None is provided and one is needed, a binary variable ``Y`` is created on the block.
     allowMinimizationPotential: bool (optional, Default=True)
         An indication of whether or not to configure this relationship in such a way to allow "A" to be minimized. If "A" will strictly be maximized, this relationship can simply be modeled as a convex set of two inequality constraints. But if "A" can or will be minimized, this relationship must be modeled using a Binary.
-    relationshipBaseName: str (optional, Default=None)
-        The base name for the variables and constraints generated by this relationship. If None is provided, one will be generated.
-
-    Returns
-    -------
-    if allowMinimizationPotential is False:
-        tuple of pyo.Constraint:
-            bound0: pyo.Constraint
-                The bound of A with respect to B
-            bound1: pyo.Constraint
-                The bound of A with respect to C
-    else:
-        tuple of pyo.Constraint:
-            The constraints necessary to model this relationship
-        pyo.Var:
-            The "Y" variable used in this relationship.
     """
-    if relationshipBaseName is None:
-        Aname = str(A)
-        Bname = str(B)
-        Cname = str(C)
-        relationshipBaseName = f"{Aname}_{Bname}_{Cname}_MinOperator"
 
-    # The following relation is always true:
-    #   if A = min(B,C),
-    #   then -A = max(-B,-C)
-    # Thus, we will simply call the MaxOperator with this transformation
+    _ComponentDataClass = MinOperatorData
+    _default_ctype = None
+    _default_rule = staticmethod(MinOperatorData._build_rule)
 
-    if itrSet is None:
-        newA = -A
-        newB = -B
-        newC = -C
-        newBBounds = (-bBounds[1], -bBounds[0])
-        newCBounds = (-cBounds[1], -cBounds[0])
-    else:
-        newA = {idx: -A[idx] for idx in itrSet}
-        newB = {idx: -B[idx] for idx in itrSet}
-        newC = {idx: -C[idx] for idx in itrSet}
-        newBBounds = {idx: (-bBounds[idx][1], -bBounds[idx][0]) for idx in itrSet}
-        newCBounds = {idx: (-cBounds[idx][1], -cBounds[idx][0]) for idx in itrSet}
+    def __init__(
+        self,
+        *args,
+        A: Union[pyo.Var, pyo.Expression],
+        B: Union[pyo.Var, pyo.Expression],
+        C: Union[pyo.Var, pyo.Expression],
+        bBounds: Union[Tuple[float, float], dict] = None,
+        cBounds: Union[Tuple[float, float], dict] = None,
+        Y: pyo.Var = None,
+        allowMinimizationPotential: bool = True,
+        **kwargs,
+    ):
+        super().__init__(
+            *args,
+            A=A,
+            B=B,
+            C=C,
+            bBounds=bBounds,
+            cBounds=cBounds,
+            Y=Y,
+            allowMinimizationPotential=allowMinimizationPotential,
+            **kwargs,
+        )
 
-    return MaxOperator(
-        model=model,
-        A=newA,
-        B=newB,
-        C=newC,
-        bBounds=newBBounds,
-        cBounds=newCBounds,
-        Y=Y,
-        itrSet=itrSet,
-        allowMaximizationPotential=allowMinimizationPotential,  # These potentials are equivalent in the new formulation.
-        relationshipBaseName=relationshipBaseName,
-    )
 
-    # if not allowMinimizationPotential:
-    #     bound0Name = f"{relationshipBaseName}_bound0"
-    #     bound1Name = f"{relationshipBaseName}_bound1"
-    #     if itrSet is None:
-    #         setattr(model,bound0Name,pyo.Constraint(expr=A <= B))
-    #         bound0 = getattr(model,bound0Name)
+class IndexedMinOperator(MinOperator):
+    pass
 
-    #         setattr(model,bound1Name,pyo.Constraint(expr=A <= C))
-    #         bound1 = getattr(model,bound1Name)
-    #     else:
-    #         def bound0Func(model,*idx):
-    #             if len(idx) == 1:
-    #                 idx = idx[0]
-    #             return A[idx] <= B[idx]
-    #         setattr(model,bound0Name,pyo.Constraint(itrSet,rule=bound0Func))
-    #         bound0 = getattr(model,bound0Name)
 
-    #         def bound1Func(model,*idx):
-    #             if len(idx) == 1:
-    #                 idx = idx[0]
-    #             return A[idx] <= C[idx]
-    #         setattr(model,bound1Name,pyo.Constraint(itrSet,rule=bound1Func))
-    #         bound1 = getattr(model,bound1Name)
+class ScalarMinOperator(ScalarCustomBlockMixin, MinOperatorData, MinOperator):
+    pass
 
-    #     return (bound0,bound1)
-    # else:
-    #     if Y is None:
-    #         Yname = f"{relationshipBaseName}_Y"
-    #         if itrSet is None:
-    #             setattr(model,Yname,pyo.Var(domain=pyo.Binary))
-    #             Y = getattr(model,Yname)
-    #         else:
-    #             setattr(model,Yname,pyo.Var(itrSet,domain=pyo.Binary))
-    #             Y = getattr(model,Yname)
 
-    #     c0Name = f"{relationshipBaseName}_constraint0"
-    #     c1Name = f"{relationshipBaseName}_constraint1"
-    #     c2Name = f"{relationshipBaseName}_constraint2"
-    #     c3Name = f"{relationshipBaseName}_constraint3"
-    #     c4Name = f"{relationshipBaseName}_constraint4"
-    #     c5Name = f"{relationshipBaseName}_constraint5"
-
-    #     if itrSet is None:
-    #         M = np.abs(maxDiff)
-
-    #         setattr(model,c0Name,pyo.Constraint(expr=C-B <= M * Y))
-    #         c0 = getattr(model,c0Name)
-
-    #         setattr(model,c1Name,pyo.Constraint(expr=B-C <= M * (1-Y)))
-    #         c1 = getattr(model,c1Name)
-
-    #         setattr(model,c2Name,pyo.Constraint(expr=A <= B))
-    #         c2 = getattr(model,c2Name)
-
-    #         setattr(model,c3Name,pyo.Constraint(expr=A <= C))
-    #         c3 = getattr(model,c3Name)
-
-    #         setattr(model,c4Name,pyo.Constraint(expr=A >= B - M * (1-Y)))
-    #         c4 = getattr(model,c4Name)
-
-    #         setattr(model,c5Name,pyo.Constraint(expr=A >= C - M * Y))
-    #         c5 = getattr(model,c5Name)
-    #     else:
-    #         M = {idx: np.abs(maxDiff[idx]) for idx in itrSet}
-
-    #         def c0Func(model,*idx):
-    #             if len(idx) == 1:
-    #                 idx = idx[0]
-    #             return C[idx] - B[idx] <= M[idx] * Y[idx]
-    #         setattr(model,c0Name,pyo.Constraint(itrSet,rule=c0Func))
-    #         c0 = getattr(model,c0Name)
-
-    #         def c1Func(model,*idx):
-    #             if len(idx) == 1:
-    #                 idx = idx[0]
-    #             return B[idx] - C[idx] <= M[idx] * (1-Y[idx])
-    #         setattr(model,c1Name,pyo.Constraint(itrSet,rule=c1Func))
-    #         c1 = getattr(model,c1Name)
-
-    #         def c2Func(model,*idx):
-    #             if len(idx) == 1:
-    #                 idx = idx[0]
-    #             return A[idx] <= B[idx]
-    #         setattr(model,c2Name,pyo.Constraint(itrSet,rule=c2Func))
-    #         c2 = getattr(model,c2Name)
-
-    #         def c3Func(model,*idx):
-    #             if len(idx) == 1:
-    #                 idx = idx[0]
-    #             return A[idx] <= C[idx]
-    #         setattr(model,c3Name,pyo.Constraint(itrSet,rule=c3Func))
-    #         c3 = getattr(model,c3Name)
-
-    #         def c4Func(model,*idx):
-    #             if len(idx) == 1:
-    #                 idx = idx[0]
-    #             return A[idx] >= B[idx] - M[idx] * (1-Y[idx])
-    #         setattr(model,c4Name,pyo.Constraint(itrSet,rule=c4Func))
-    #         c4 = getattr(model,c4Name)
-
-    #         def c5Func(model,*idx):
-    #             if len(idx) == 1:
-    #                 idx = idx[0]
-    #             return A[idx] >= C[idx] - M[idx] * Y[idx]
-    #         setattr(model,c5Name,pyo.Constraint(itrSet,rule=c5Func))
-    #         c5 = getattr(model,c5Name)
-
-    #     return (c0,c1,c2,c3,c4,c5)
+MinOperator._indexed_custom_block = IndexedMinOperator
+MinOperator._scalar_custom_block = ScalarMinOperator

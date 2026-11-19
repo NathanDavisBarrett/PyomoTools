@@ -17,5 +17,9 @@ def LoadModelSolutionFromDF(model: pyo.ConcreteModel, data: dict):
     """
     for readableVarName in data:
         varName = readableVarName
-        var = getattr(model, varName)
+        # find_component resolves names of variables in sub-blocks, e.g.
+        # "plant.splitter.X" or "rel[1].X" (getattr only finds top-level ones).
+        var = model.find_component(varName)
+        if var is None:
+            raise KeyError(f"Variable '{varName}' was not found in the model.")
         LoadVarSolutionFromDF(var, data[readableVarName])

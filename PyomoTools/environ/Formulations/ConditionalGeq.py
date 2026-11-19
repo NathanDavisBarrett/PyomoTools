@@ -1,19 +1,109 @@
 import pyomo.environ as pyo
+from pyomo.core.base.block import CustomBlock, ScalarCustomBlockMixin
 from typing import Union, Tuple
 
+from ._Formulation import _FormulationData
 
-def ConditionalGeq(
-    model: pyo.ConcreteModel,
-    A: Union[pyo.Var, pyo.Expression],
-    alpha: float,
-    X: Union[pyo.Var, pyo.Expression] = None,
-    epsilon: float = 1e-5,
-    A_bounds: Tuple[float, float] = None,
-    itrSet: pyo.Set = None,
-    relationshipBaseName: str = None,
-):
+
+class ConditionalGeqData(_FormulationData):
     """
-    A function to model the following relationship in MILP form:
+    A block to model the following relationship in MILP form:
+
+        A <= alpha - epsilon  if X == 0
+        A >= alpha            if X == 1
+
+    See :class:`ConditionalGeq` for the parameters.
+
+    Components
+    ----------
+    X: pyo.Var
+        Only if no ``X`` argument was given: the generated binary.
+    UpperBound: pyo.Constraint
+        X * (alpha - Amin) <= A - Amin
+    LowerBound: pyo.Constraint
+        X * (Amax - (alpha - epsilon)) >= A - (alpha - epsilon)
+    """
+
+    _indexed_arguments = ("A", "alpha", "X", "epsilon", "A_bounds")
+
+    def Setup(
+        self,
+        *,
+        A: Union[pyo.Var, pyo.Expression],
+        alpha: float,
+        X: Union[pyo.Var, pyo.Expression] = None,
+        epsilon: float = 1e-5,
+        A_bounds: Tuple[float, float] = None,
+    ):
+        Amin, Amax = self.GetBounds(A, A_bounds)
+
+        assert (
+            Amin <= Amax - epsilon
+        ), "The minimum bound of A must be less than or equal to the maximum bound of A minus epsilon."
+
+        self.RegisterVariables(
+            ["A", "X"], {"A": (A, (Amin, Amax)), "X": (X, (0, 1))}
+        )
+        self.alpha = alpha
+        self.epsilon = epsilon
+        self.Amin = Amin
+        self.Amax = Amax
+
+    def Variables(self):
+        super().Variables()
+        if self.originalVariables[self.variableNames.index("X")] is None:
+            self.X = pyo.Var(domain=pyo.Binary)
+            self.SetOriginalVariable("X", self.X)
+
+    def Constraints(self):
+        super().Constraints()
+        self.registerConstraint(self.UpperBoundFunc, name="UpperBound")
+        self.registerConstraint(self.LowerBoundFunc, name="LowerBound")
+
+    def UpperBoundFunc(self, A, X):
+        return X * (self.alpha - self.Amin) <= A - self.Amin
+
+    def LowerBoundFunc(self, A, X):
+        return X * (self.Amax - (self.alpha - self.epsilon)) >= A - (
+            self.alpha - self.epsilon
+        )
+
+    @staticmethod
+    def GetBounds(A, A_bounds) -> Tuple[float, float]:
+        """
+        Get the bounds (Amin, Amax) of "A".
+
+        ``A_bounds`` may be a (min, max) pair (either entry None to fall back
+        to the bound of "A" itself), a single number (used for both bounds) or
+        None (use the bounds of "A").
+        """
+        if A_bounds is not None:
+            if isinstance(A_bounds, (tuple, list)):
+                Amin, Amax = A_bounds
+            else:
+                Amin, Amax = A_bounds, A_bounds
+        else:
+            Amin = None
+            Amax = None
+
+        if Amin is None and hasattr(A, "lb"):
+            Amin = A.lb
+        if Amax is None and hasattr(A, "ub"):
+            Amax = A.ub
+
+        assert (
+            Amin is not None
+        ), "Unable to determine the lower bound of A. Please provide A_bounds or ensure A has intrinsic bounds."
+        assert (
+            Amax is not None
+        ), "Unable to determine the upper bound of A. Please provide A_bounds or ensure A has intrinsic bounds."
+
+        return Amin, Amax
+
+
+class ConditionalGeq(CustomBlock):
+    """
+    A block to model the following relationship in MILP form:
 
         A < alpha  if X == 0
         A >= alpha if X == 1
@@ -29,133 +119,62 @@ def ConditionalGeq(
     * alpha is a constant parameter
     * epsilon is a small positive constant. Note that a zero-valued epsilon is allowed but will lead to X==0 and X==1 being valid at A == alpha. A negative value is also allowed but will lead to X==0 and X==1 being valid for alpha <= A <= alpha - epsilon.
 
+    Scalar use::
+
+        m.cg = ConditionalGeq(A=m.A, alpha=5, A_bounds=(-2, 10))
+
+    Indexed use (A, alpha, X, epsilon and A_bounds may be indexed components
+    or dicts keyed by the block index; anything else is shared by every
+    element)::
+
+        m.cg = ConditionalGeq(m.T, A=m.A, alpha=alphas)
+
     Parameters
     ----------
-    model: pyo.ConcreteModel
-        The Pyomo model you'd like to instantiate this relationship within
     A: pyo.Var | pyo.Expression
         The Pyomo variable or expression representing "A" in this relationship.
     alpha: float | dict
-        A float (if no itrSet is provided) or a dict mapping the elements of itrSet to floats (if itrSet is provided) indicating the value of "alpha" in this relationship. This is the threshold that "A" must meet or exceed when "X" is 1.
+        The value of "alpha" in this relationship. This is the threshold that "A" must meet or exceed when "X" is 1.
     X: pyo.Var | pyo.Expression (optional, Default = None)
-        The Pyomo variable or expression representing "X" in this relationship. Note that if "X" is an expression, it must evaluate to a binary value in the true feasible space. If None is provided, a unique Binary variable will be generated.
+        The Pyomo variable or expression representing "X" in this relationship. Note that if "X" is an expression, it must evaluate to a binary value in the true feasible space. If None is provided, a binary variable ``X`` is created on the block.
     epsilon: float | dict (optional, Default=1e-5)
-        A small positive constant to ensure strict inequality when "X" is 0. Can be a dict if itrSet is provided.
+        A small positive constant to ensure strict inequality when "X" is 0.
     A_bounds: Tuple[float,float] | dict (optional, Default=None)
-        A tuple indicating the minimum and maximum possible values of "A". This is required if "A" does not have intrinsic bounds already defined or if "A" is an expression. Can be a dict mapping indices to tuples if itrSet is provided.
-    itrSet: pyo.Set (optional, Default=None)
-        The set over which to instantiate this relationship. Note that, if provided, A, alpha, epsilon, A_bounds, and X must all be defined over this set. If None is provided, this relationship will be instantiated only for the non-indexed instance.
-    relationshipBaseName: str (optional, Default=None)
-        The base name of the generated constraints and variables for this relationship. If None is provided, one will be generated.
-
-    Returns
-    -------
-    tuple:
-        upperBound: pyo.Constraint
-            The pyomo constraint representing the upper bound relationship
-        lowerBound: pyo.Constraint
-            The pyomo constraint representing the lower bound relationship
-        X: pyo.Var | pyo.Expression
-            The Pyomo variable or expression representing "X" in this relationship.
+        A tuple indicating the minimum and maximum possible values of "A". This is required if "A" does not have intrinsic bounds already defined or if "A" is an expression. A None entry falls back to the corresponding bound of "A".
     """
-    if relationshipBaseName is None:
-        Aname = str(A)
-        relationshipBaseName = f"{Aname}_ConditionalGeq"
 
-    upperBoundName = f"{relationshipBaseName}_upperBound"
-    lowerBoundName = f"{relationshipBaseName}_lowerBound"
+    _ComponentDataClass = ConditionalGeqData
+    _default_ctype = None
+    _default_rule = staticmethod(ConditionalGeqData._build_rule)
 
-    if isinstance(alpha, (int, float)) and itrSet is not None:
-        alpha = {idx: alpha for idx in itrSet}
-    if isinstance(epsilon, (int, float)) and itrSet is not None:
-        epsilon = {idx: epsilon for idx in itrSet}
-
-    if X is None:
-        Xname = f"{relationshipBaseName}_X"
-        if itrSet is None:
-            setattr(model, Xname, pyo.Var(domain=pyo.Binary))
-            X = getattr(model, Xname)
-        else:
-            setattr(model, Xname, pyo.Var(itrSet, domain=pyo.Binary))
-            X = getattr(model, Xname)
-
-    def GetBounds(A, A_bounds, idx=None):
-        """Get the bounds of A based on the provided bounds."""
-        if A_bounds is not None:
-            if isinstance(A_bounds, dict) and idx is not None:
-                Amin, Amax = A_bounds[idx]
-            elif isinstance(A_bounds, tuple):
-                Amin, Amax = A_bounds
-            else:
-                Amin, Amax = A_bounds, A_bounds
-        else:
-            Amin = None
-            Amax = None
-
-        if Amin is None:
-            if hasattr(A, "lb"):
-                Amin = A.lb
-            elif hasattr(A, "__getitem__") and idx is not None:
-                Amin = A[idx].lb
-        if Amax is None:
-            if hasattr(A, "ub"):
-                Amax = A.ub
-            elif hasattr(A, "__getitem__") and idx is not None:
-                Amax = A[idx].ub
-
-        assert (
-            Amin is not None
-        ), "Unable to determine the lower bound of A. Please provide A_bounds or ensure A has intrinsic bounds."
-        assert (
-            Amax is not None
-        ), "Unable to determine the upper bound of A. Please provide A_bounds or ensure A has intrinsic bounds."
-
-        return Amin, Amax
-
-    if itrSet is None:
-        Amin, Amax = GetBounds(A, A_bounds)
-        assert (
-            Amin <= Amax - epsilon
-        ), "The minimum bound of A must be less than or equal to the maximum bound of A minus epsilon."
-
-        # X * (alpha - Amin) <= A - Amin
-        setattr(
-            model, upperBoundName, pyo.Constraint(expr=X * (alpha - Amin) <= A - Amin)
+    def __init__(
+        self,
+        *args,
+        A: Union[pyo.Var, pyo.Expression],
+        alpha: Union[float, dict],
+        X: Union[pyo.Var, pyo.Expression] = None,
+        epsilon: Union[float, dict] = 1e-5,
+        A_bounds: Union[Tuple[float, float], dict] = None,
+        **kwargs,
+    ):
+        super().__init__(
+            *args,
+            A=A,
+            alpha=alpha,
+            X=X,
+            epsilon=epsilon,
+            A_bounds=A_bounds,
+            **kwargs,
         )
-        upperBound = getattr(model, upperBoundName)
 
-        # X * (Amax - (alpha - epsilon)) >= A - (alpha - epsilon)
-        setattr(
-            model,
-            lowerBoundName,
-            pyo.Constraint(
-                expr=X * (Amax - (alpha - epsilon)) >= A - (alpha - epsilon)
-            ),
-        )
-        lowerBound = getattr(model, lowerBoundName)
-    else:
 
-        def upperBoundFunc(model, *idx):
-            if len(idx) == 1:
-                idx = idx[0]
-            Amin, Amax = GetBounds(A, A_bounds, idx)
-            alpha_val = alpha[idx] if isinstance(alpha, dict) else alpha
-            return X[idx] * (alpha_val - Amin) <= A[idx] - Amin
+class IndexedConditionalGeq(ConditionalGeq):
+    pass
 
-        setattr(model, upperBoundName, pyo.Constraint(itrSet, rule=upperBoundFunc))
-        upperBound = getattr(model, upperBoundName)
 
-        def lowerBoundFunc(model, *idx):
-            if len(idx) == 1:
-                idx = idx[0]
-            Amin, Amax = GetBounds(A, A_bounds, idx)
-            alpha_val = alpha[idx] if isinstance(alpha, dict) else alpha
-            epsilon_val = epsilon[idx] if isinstance(epsilon, dict) else epsilon
-            return X[idx] * (Amax - (alpha_val - epsilon_val)) >= A[idx] - (
-                alpha_val - epsilon_val
-            )
+class ScalarConditionalGeq(ScalarCustomBlockMixin, ConditionalGeqData, ConditionalGeq):
+    pass
 
-        setattr(model, lowerBoundName, pyo.Constraint(itrSet, rule=lowerBoundFunc))
-        lowerBound = getattr(model, lowerBoundName)
 
-    return (upperBound, lowerBound, X)
+ConditionalGeq._indexed_custom_block = IndexedConditionalGeq
+ConditionalGeq._scalar_custom_block = ScalarConditionalGeq

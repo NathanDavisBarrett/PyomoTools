@@ -24,8 +24,7 @@ model.A = pyo.Var()
 model.B = pyo.Var(bounds=bBounds)
 model.C = pyo.Var(bounds=cBounds)
 
-MaxOperator(
-    model=model,
+model.Max = MaxOperator(
     A=model.A,
     B=model.B,
     C=model.C,

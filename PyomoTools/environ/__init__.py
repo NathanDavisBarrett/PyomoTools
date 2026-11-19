@@ -14,6 +14,13 @@ from .FindLeastInfeasibleSolution import (
 )
 from .VectorRepresentation.VectorRepresentation import VectorRepresentation
 from .Polytope import Polytope
+from .BaseModel import (
+    BaseModel,
+    BaseModelData,
+    IndexedBaseModel,
+    ScalarBaseModel,
+    ValueAtIndex,
+)
 
 __all__ = [
     "LoadIndexedSet",
@@ -27,4 +34,9 @@ __all__ = [
     "MapSpecificConstraint",
     "VectorRepresentation",
     "Polytope",
+    "BaseModel",
+    "BaseModelData",
+    "IndexedBaseModel",
+    "ScalarBaseModel",
+    "ValueAtIndex",
 ]

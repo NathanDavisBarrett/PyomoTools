@@ -29,17 +29,16 @@ model = pyo.ConcreteModel()
 model.X = pyo.Var(bounds=xBounds)
 model.Y = pyo.Var()
 
-PWL(
-    model=model,
+model.pwl = PWL(
     func=myFunc,
     xVar=model.X,
     yVar=model.Y,
     xBounds=xBounds,
     numSegments=6,
-    args=(
+    funcArgs=(
         myMag,
     ),  # Note that I could have passed these both as args or both as kwargs.
-    kwargs={
+    funcKwargs={
         "shift": myShift
     },  # ...................................................................
     verify=True,

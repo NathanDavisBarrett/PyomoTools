@@ -7,10 +7,11 @@ Key functions include:
 * **Load2DIndexedSet**: Similar to LoadIndexedSet but with two levels of indexing. (available to environ models only)
 * **GenerateExpressionStrings**: A function to create a matching pair of strings representing a given pyomo expression: One symbolic, One with all values substituted in
 * **InfeasibilityReport**: A class to analyze any infeasibilities found within a model in an easily readable way.
-* **Formulations.DoubleSidedBigM**: A function to automatically generate the constraints and variables needed to model the relation $A = B \times X + C$ in MILP form.
-* **Formulations.MinOperator**: A function to automatically generate the constraints and variables needed to model the relation $A = min(B,C)$ in MILP form.
-* **Formulations.MaxOperator**: A function to automatically generate the constraints and variables needed to model the relation $A = max(B,C)$ in MILP form.
-* **Formulations.PWL**: A function to automatically generate a Piecewise-Linear approximation of a general (non-linear) function (available to environ models only) (pyomo kernel already has this functionality)
+* **BaseModel** (environ): An inheritable base block for object-oriented `pyomo.environ` models. Each block runs `Setup` → `Variables` → `ChildBlocks` → `Constraints` → `Objective`, so a parent class's constraints can use variables declared by its subclasses. Replaces the kernel `pmo.block` subclassing pattern. See `Examples/Environ/BaseModel.py`.
+* **Formulations.DoubleSidedBigM**: A block to automatically generate the constraints and variables needed to model the relation $A = B \times X + C$ in MILP form.
+* **Formulations.MinOperator**: A block to automatically generate the constraints and variables needed to model the relation $A = min(B,C)$ in MILP form.
+* **Formulations.MaxOperator**: A block to automatically generate the constraints and variables needed to model the relation $A = max(B,C)$ in MILP form.
+* **Formulations.PWL**: A block to automatically generate a Piecewise-Linear approximation of a general (non-linear) function (available to environ models only) (pyomo kernel already has this functionality)
 * **IO.ModelToExcel**: A function to write the solution of a model to an easily readable excel file. (available to environ models only)
 * **IO.LoadModelSolutionFromExcel**: A function to load a solution from an excel file into a pyomo model. (available to environ models only)
 * **IO.ModelToYaml**: A function to write the solution of a model to a yaml file. (available to kernel models only)
@@ -20,6 +21,19 @@ Key functions include:
 * **Polytope**: A class to facilitate the plotting and vertex calculation of a sub-polytope of a model.
 
 Each function is available (or will soon be available) for both pyomo.environ modeling as well as pyomo.kernel modeling. To access each one, please import them from PyomoTools.environ or PyomoTools.kernel
+
+### Breaking change in 0.4.0: environ formulations are blocks
+The `PyomoTools.environ.Formulations` functions were replaced by block classes built on `BaseModel`, mirroring the kernel formulations:
+
+```python
+# before (0.3.x)
+DoubleSidedBigM(model=m, A=m.Y, B=m.X, Bmin=-2, Bmax=10, itrSet=m.T)
+# now (0.4.0)
+m.dsbm = DoubleSidedBigM(m.T, A=m.Y, B=m.X, Bmin=-2, Bmax=10)  # indexed: first positional arg
+m.dsbm1 = DoubleSidedBigM(A=m.Y[1], B=m.X[1], Bmin=-2, Bmax=10)  # scalar
+```
+
+Generated variables and constraints now live on the block (e.g. `m.dsbm[t].X`, `m.dsbm[t].LowerBound0`) instead of being returned as a tuple with generated names. Pin `PyomoTools<0.4` for code that uses the old functions.
 
 # Installation
 ### From PyPi
